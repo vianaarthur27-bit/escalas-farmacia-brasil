@@ -7,6 +7,7 @@
  */
 const D = require('../lib/dates');
 const { REST_KINDS, ABSENCE_KINDS } = require('../lib/context');
+const { storeWindow } = require('../lib/times');
 
 const fmtH = (min) => `${Math.floor(min / 60)}h${String(Math.abs(min % 60)).padStart(2, '0')}`;
 const fmtDate = (iso) => iso.split('-').reverse().join('/');
@@ -53,7 +54,6 @@ function validate(ctx, { start, end, employeeIds = null, branchIds = null, cover
   const minRest = (rules.min_interjourney_rest_hours || 0) * 60;
 
   for (const e of emps) {
-    const st = ctx.scheduleTypes.get(e.schedule_type_id);
     const extrasByMonth = {};
     const sundaysByMonth = {};
 
@@ -82,6 +82,10 @@ function validate(ctx, { start, end, employeeIds = null, branchIds = null, cover
       if (enabled('max_daily_minutes') && total > rules.max_daily_minutes) {
         push({ ...base, severity: sev('max_daily_minutes'), code: 'jornada_diaria', rule: 'max_daily_minutes',
           message: `Jornada de ${fmtH(total)} excede o máximo diário de ${fmtH(rules.max_daily_minutes)}.` });
+      }
+      if (enabled('max_daily_normal_minutes') && net > rules.max_daily_normal_minutes) {
+        push({ ...base, severity: sev('max_daily_normal_minutes'), code: 'jornada_diaria_normal', rule: 'max_daily_normal_minutes',
+          message: `Jornada normal de ${fmtH(net)} acima de ${fmtH(rules.max_daily_normal_minutes)} por dia (CF art. 7º, XIII).` });
       }
       if (enabled('max_overtime_daily_minutes') && (a.extra_minutes || 0) > rules.max_overtime_daily_minutes) {
         push({ ...base, severity: sev('max_overtime_daily_minutes'), code: 'extra_diaria', rule: 'max_overtime_daily_minutes',
@@ -120,6 +124,14 @@ function validate(ctx, { start, end, employeeIds = null, branchIds = null, cover
       if (a.branch_id) {
         const info = ctx.dayInfo(a.branch_id, d);
         if (!info.open) push({ ...base, severity: 'alerta', code: 'filial_fechada', message: `${branchName(a.branch_id)} está fechada neste dia (${info.reason}).` });
+        const win = info.open && enabled('check_store_hours') ? storeWindow(ctx, a.branch_id, d) : null;
+        if (win) {
+          const t = absTimes(a);
+          if (t.start < win.open || t.end > win.close) {
+            push({ ...base, severity: sev('check_store_hours'), code: 'fora_horario_loja', rule: 'check_store_hours',
+              message: `Horário ${a.start_time}–${D.fromMinutes(t.end)} fora do funcionamento da loja (${D.fromMinutes(win.open)}–${D.fromMinutes(win.close)}).` });
+          }
+        }
       }
       if (a.function_id && !ctx.canCover(e.function_id, a.function_id, true)) {
         push({ ...base, severity: 'alerta', code: 'funcao', message: `Exercendo função "${ctx.functions.get(a.function_id)?.name}" incompatível com o cargo.` });
@@ -191,6 +203,19 @@ function validate(ctx, { start, end, employeeIds = null, branchIds = null, cover
       }
     }
 
+    // Folgas consecutivas
+    if (enabled('max_consecutive_rest_days')) {
+      let run = 0;
+      for (let d = D.addDays(start, -7); d <= end; d = D.addDays(d, 1)) {
+        const a = get(e.id, d);
+        run = a && REST_KINDS.has(a.kind) ? run + 1 : 0;
+        if (run === rules.max_consecutive_rest_days + 1 && d >= start) {
+          push({ employee_id: e.id, date: d, branch_id: a.branch_id || ctx.homeBranchOn(e, d), severity: sev('max_consecutive_rest_days'),
+            code: 'folgas_consecutivas', rule: 'max_consecutive_rest_days', message: `${run} folgas consecutivas (máximo ${rules.max_consecutive_rest_days}).` });
+        }
+      }
+    }
+
     // Folgas semanais e jornada semanal (semanas seg–dom completas e decididas)
     for (let ws = D.weekStart(start); ws <= end; ws = D.addDays(ws, 7)) {
       const wdays = D.range(ws, D.addDays(ws, 6));
@@ -198,16 +223,16 @@ function validate(ctx, { start, end, employeeIds = null, branchIds = null, cover
       if (rows.some((r) => !r)) continue; // semana incompleta
       const absDays = rows.filter((r) => ABSENCE_KINDS.has(r.kind)).length;
       const rest = rows.filter((r) => r.kind === 'folga').length; // DSR (folga de feriado/compensação não substitui)
-      const required = Math.round((st?.rest_days || 1) * (7 - absDays) / 7);
+      const required = Math.round(ctx.restDays(e) * (7 - absDays) / 7);
       if (enabled('enforce_weekly_rest_by_type') && rest < required) {
         push({ employee_id: e.id, date: ws, branch_id: ctx.homeBranchOn(e, ws), severity: sev('enforce_weekly_rest_by_type'),
           code: 'folga_semanal', rule: 'enforce_weekly_rest_by_type',
-          message: `Semana de ${fmtDate(ws)}: ${rest} folga(s), escala ${st?.code || ''} exige ${required}.` });
+          message: `Semana de ${fmtDate(ws)}: ${rest} folga(s); o repouso semanal exige ${required} (CF art. 7º, XV – EC 141).` });
       }
       const normal = rows.reduce((s, r) => s + (r.kind === 'trabalho' ? Math.max(0, D.workedMinutes(r) - (r.extra_minutes || 0)) : 0), 0);
       // limite proporcional: dias que o funcionário pode trabalhar na semana × jornada diária contratual
-      const workable = Math.min(st?.work_days || 6, 7 - absDays);
-      const limit = Math.min(rules.max_weekly_minutes || Infinity, ctx.dailyMinutes(e) * workable + 1);
+      const workable = Math.min(ctx.workDays(e), 7 - absDays);
+      const limit = Math.min(ctx.weeklyLimit(ws), ctx.dailyMinutes(e) * workable + 1);
       if (enabled('max_weekly_minutes') && normal > limit) {
         push({ employee_id: e.id, date: ws, branch_id: ctx.homeBranchOn(e, ws), severity: sev('max_weekly_minutes'), code: 'jornada_semanal',
           rule: 'max_weekly_minutes', message: `Semana de ${fmtDate(ws)}: ${fmtH(normal)} de jornada normal (limite ${fmtH(limit)}). Lance como hora extra ou ajuste.` });

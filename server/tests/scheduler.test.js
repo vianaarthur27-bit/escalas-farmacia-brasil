@@ -71,11 +71,43 @@ test('regerar preserva dias travados (ajustes manuais)', () => {
   assert.strictEqual(stats.issues.bloqueio, 0);
 });
 
-test('simulador: totais coerentes e cenário 6x1→5x2 aumenta a necessidade', () => {
+test('simulador: totais coerentes; com repouso de 2 dias (EC 141) 6x1 já equivale a 5x2', () => {
   const r = simulate(getDb(), { scheduleChange: { from: '6x1', to: '5x2' } });
   const b = r.baseline.totals;
   assert.strictEqual(b.totalHires, b.hires + b.reserveHires);
   assert.strictEqual(b.required, r.baseline.byBranch.reduce((s, x) => s + x.required, 0));
-  assert.ok(r.scenario.totals.required > b.required);
+  assert.strictEqual(r.scenario.totals.required, b.required);
   assert.ok(r.diff.totalHires >= 0);
+});
+
+test('EC 141: 2 folgas por semana, sem horário fora da loja e no máximo 2 folgas seguidas quando há alternativa', () => {
+  const db = getDb();
+  const { loadContext } = require('../lib/context');
+  const { storeWindow } = require('../lib/times');
+  const D = require('../lib/dates');
+  const ctx = loadContext(db, '2027-02-01', '2027-02-28');
+  let weeksShort = 0, outside = 0, longRuns = 0;
+  for (const e of ctx.employees.values()) {
+    const m = ctx.assignments.get(e.id);
+    if (!m) continue;
+    for (let ws = '2027-02-01'; ws <= '2027-02-22'; ws = D.addDays(ws, 7)) {
+      const rows = D.range(ws, D.addDays(ws, 6)).map((d) => m.get(d));
+      if (rows.some((r) => !r) || rows.some((r) => ['ferias', 'afastamento'].includes(r.kind))) continue;
+      if (rows.filter((r) => r.kind === 'folga').length < 2) weeksShort++;
+    }
+    let run = 0;
+    for (const d of D.range('2027-02-01', '2027-02-28')) {
+      const a = m.get(d);
+      run = a && ['folga', 'folga_feriado', 'compensacao'].includes(a.kind) ? run + 1 : 0;
+      if (run === 3) longRuns++;
+      if (a && a.kind === 'trabalho') {
+        const w = storeWindow(ctx, a.branch_id, d);
+        const s = D.toMinutes(a.start_time);
+        if (w && (s < w.open || s + D.spanMinutes(a.start_time, a.end_time) > w.close)) outside++;
+      }
+    }
+  }
+  assert.strictEqual(outside, 0);
+  assert.strictEqual(weeksShort, 0);
+  assert.strictEqual(longRuns, 0);
 });

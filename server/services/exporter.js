@@ -3,6 +3,8 @@
 const ExcelJS = require('exceljs');
 const PDFDocument = require('pdfkit');
 const D = require('../lib/dates');
+const { loadContext } = require('../lib/context');
+const { coverageMatrix } = require('./validator');
 
 const KIND_CODES = { folga: 'F', folga_feriado: 'FF', compensacao: 'CP', ferias: 'FÉ', afastamento: 'AF', falta: 'FT' };
 const KIND_LABELS = { trabalho: 'Trabalho', folga: 'Folga', folga_feriado: 'Folga feriado', compensacao: 'Folga compensatória',
@@ -61,7 +63,20 @@ function loadMonth(db, year, month, branchIds) {
         },
       };
     });
-    out.push({ branch: b, rows });
+    out.push({ branch: b, rows, vacancies: new Map() });
+  }
+  // postos exigidos que ficaram sem ninguém (date -> [{fn, shift, n}])
+  if (out.length) {
+    const ctx = loadContext(db, start, end, { historyDays: 1, futureDays: 1 });
+    const cov = coverageMatrix(ctx, start, end, out.map((x) => x.branch.id));
+    const byBranch = new Map(out.map((x) => [x.branch.id, x]));
+    for (const c of cov.cells) {
+      const miss = c.required - c.assigned;
+      if (miss <= 0) continue;
+      const m = byBranch.get(c.branch_id).vacancies;
+      if (!m.has(c.date)) m.set(c.date, []);
+      m.get(c.date).push({ fn: functions.get(c.function_id), shift: shifts.get(c.shift_id), n: miss });
+    }
   }
   return { start, end, days, shifts, functions, branches: out };
 }
@@ -101,7 +116,7 @@ async function scheduleXlsx(db, { year, month, branchIds = null }) {
   const branchesById = new Map(db.prepare('SELECT id, code, name FROM branches').all().map((b) => [b.id, b]));
   const wb = new ExcelJS.Workbook();
   wb.creator = 'Farmácia Brasil – Gestão de Escalas';
-  for (const { branch, rows } of data.branches) {
+  for (const { branch, rows, vacancies } of data.branches) {
     const ws = wb.addWorksheet(branch.code.slice(0, 28), { views: [{ state: 'frozen', xSplit: 3, ySplit: 4 }],
       pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, paperSize: 9 } });
     ws.mergeCells(1, 1, 1, 12);
@@ -146,6 +161,18 @@ async function scheduleXlsx(db, { year, month, branchIds = null }) {
       c.value = rows.filter((r) => { const a = r.byDate.get(d); return a && a.kind === 'trabalho' && a.branch_id === branch.id; }).length;
       c.alignment = { horizontal: 'center' }; c.font = { bold: true, size: 9 };
     });
+    const vacRow = ws.getRow(7 + rows.length);
+    vacRow.getCell(2).value = 'Postos vagos (sem ninguém)';
+    vacRow.getCell(2).font = { bold: true, size: 9, color: { argb: 'FFB91C1C' } };
+    vacRow.height = 27;
+    data.days.forEach((d, i) => {
+      const v = (vacancies.get(d) || []);
+      const c = vacRow.getCell(4 + i);
+      c.value = v.length ? v.map((x) => `${x.n > 1 ? `${x.n} ` : ''}${x.fn?.name || ''}`).join('\n') : '';
+      c.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+      c.font = { bold: true, size: 7, color: { argb: 'FFB91C1C' } };
+      if (v.length) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+    });
     ws.pageSetup.printTitlesRow = '4:4';
   }
   if (!data.branches.length) wb.addWorksheet('Sem dados');
@@ -167,7 +194,7 @@ function schedulePdf(db, { year, month, branchIds = null }) {
   const half = Math.ceil(data.days.length / 2);
   const blocks = [data.days.slice(0, half), data.days.slice(half)];
   let first = true;
-  data.branches.forEach(({ branch, rows }) => {
+  data.branches.forEach(({ branch, rows, vacancies }) => {
     const note = breakNote(rows);
     blocks.forEach((days, bi) => {
       const last = bi === blocks.length - 1;
@@ -196,7 +223,8 @@ function schedulePdf(db, { year, month, branchIds = null }) {
       drawHead();
       // quem vem de outra filial só aparece se trabalha aqui em algum dia deste bloco
       const blockRows = rows.filter((r) => r.home || days.some((d) => { const a = r.byDate.get(d); return a && a.kind === 'trabalho' && a.branch_id === branch.id; }));
-      const fixedH = 16 + 8 + 26; // linha "pessoas trabalhando" + espaço + legenda
+      const hasVac = days.some((d) => vacancies.get(d)?.length);
+      const fixedH = 16 + (hasVac ? 24 : 0) + 8 + 26; // pessoas trabalhando + vagas + espaço + legenda
       const fitH = (BOTTOM - y - fixedH) / Math.max(blockRows.length, 1);
       const baseH = Math.max(18, Math.min(21, fitH));
       blockRows.forEach((r, idx) => {
@@ -239,7 +267,25 @@ function schedulePdf(db, { year, month, branchIds = null }) {
         doc.text(String(n), X + nameW + i * dayW, y + 4, { width: dayW, align: 'center', lineBreak: false });
       });
       doc.font('Helvetica');
-      y += 20;
+      y += 16;
+      if (hasVac) {
+        doc.rect(X, y, W, 22).fill('#fef2f2');
+        doc.fillColor('#b91c1c').font('Helvetica-Bold').fontSize(7).text('Postos vagos', X + 4, y + 4, { width: nameW - 8, lineBreak: false });
+        doc.font('Helvetica').fontSize(5.8).text('sem funcionário disponível', X + 4, y + 12.5, { width: nameW - 8, lineBreak: false });
+        days.forEach((d, i) => {
+          const v = vacancies.get(d) || [];
+          if (!v.length) return;
+          const x = X + nameW + i * dayW;
+          doc.rect(x + 0.6, y + 0.6, dayW - 1.2, 20.8).fill('#fee2e2');
+          const lines = v.slice(0, 2).map((z) => `${z.n > 1 ? `${z.n} ` : ''}${(z.fn?.name || '').split(' ')[0]}`);
+          if (v.length > 2) lines[1] = `+${v.length - 1} postos`;
+          doc.fillColor('#b91c1c').font('Helvetica-Bold').fontSize(5.6);
+          lines.forEach((t, k) => doc.text(t, x, y + (lines.length === 1 ? 8 : 4 + k * 7.5), { width: dayW, align: 'center', lineBreak: false, ellipsis: true }));
+        });
+        doc.font('Helvetica');
+        y += 22;
+      }
+      y += 4;
       if (y + 24 > BOTTOM) { doc.addPage(); y = 30; }
       doc.fontSize(6.8).fillColor('#475569').text(`${LEGEND} ${note}`, X, y, { width: W });
     });

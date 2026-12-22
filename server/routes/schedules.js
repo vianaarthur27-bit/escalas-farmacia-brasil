@@ -116,7 +116,7 @@ router.get('/employee/:id', ah(async (req, res) => {
     sundays: worked.filter((a) => D.weekday(a.date) === 0).length, holidays: worked.filter((a) => a.branch_id && ctx.holidayFor(a.branch_id, a.date)).length,
     minutes: worked.reduce((s, a) => s + D.workedMinutes(a), 0), extra: worked.reduce((s, a) => s + (a.extra_minutes || 0), 0),
     realized: worked.reduce((s, a) => s + (a.worked_minutes || 0), 0), awayDays: worked.filter((a) => a.branch_id !== ctx.homeBranchOn(e, a.date)).length,
-    expected: Math.round(ctx.dailyMinutes(e) * (ctx.scheduleTypes.get(e.schedule_type_id)?.work_days || 6) * days.length / 7),
+    expected: Math.round(ctx.dailyMinutes(e) * ctx.workDays(e) * days.length / 7),
   };
   res.json({ employee: empSummary(e, ctx), days: days.map((d) => ({ date: d, holiday: ctx.holidayFor(ctx.homeBranchOn(e, d), d)?.name || null })), assignments, issues, totals });
 }));
@@ -202,8 +202,8 @@ function applyChanges(db, user, changes, { force = false, justification = null }
         notes: c.notes ?? null, locked: c.locked === false ? 0 : 1 };
       if (c.kind === 'trabalho') {
         const shiftId = Number(c.shift_id) || before?.shift_id || e.default_shift_id;
-        const t = (c.start_time && c.end_time) ? { start_time: c.start_time, end_time: c.end_time, break_minutes: c.break_minutes ?? computeTimes(ctx, e, shiftId).break_minutes }
-          : computeTimes(ctx, e, shiftId);
+        const t = (c.start_time && c.end_time) ? { start_time: c.start_time, end_time: c.end_time, break_minutes: c.break_minutes ?? computeTimes(ctx, e, shiftId, targetBranch, c.date).break_minutes }
+          : computeTimes(ctx, e, shiftId, targetBranch, c.date);
         if (!isTime(t.start_time) || !isTime(t.end_time)) throw new HttpError(400, 'Horário inválido.');
         row = { ...row, shift_id: shiftId || null, function_id: Number(c.function_id) || e.function_id, ...t, break_minutes: Number(t.break_minutes) || 0 };
       } else row.extra_minutes = 0;
@@ -253,7 +253,7 @@ router.post('/check', ah(async (req, res) => {
     row = { kind: c.kind, branch_id: Number(c.branch_id) || ctx.homeBranchOn(e, c.date), extra_minutes: Number(c.extra_minutes) || 0 };
     if (c.kind === 'trabalho') {
       const shiftId = Number(c.shift_id) || e.default_shift_id;
-      const t = c.start_time && c.end_time ? { start_time: c.start_time, end_time: c.end_time, break_minutes: Number(c.break_minutes ?? 60) } : computeTimes(ctx, e, shiftId);
+      const t = c.start_time && c.end_time ? { start_time: c.start_time, end_time: c.end_time, break_minutes: Number(c.break_minutes ?? 60) } : computeTimes(ctx, e, shiftId, row.branch_id, c.date);
       row = { ...row, shift_id: shiftId, function_id: Number(c.function_id) || e.function_id, ...t };
     }
   }

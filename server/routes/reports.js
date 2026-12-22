@@ -144,7 +144,7 @@ function buildReport(db, type, s) {
       rows: emps.map((e) => {
         const rows = monthRows(e); const w = rows.filter((a) => a.kind === 'trabalho');
         const absent = rows.filter((a) => ['ferias', 'afastamento'].includes(a.kind)).length;
-        const contract = Math.round(ctx.dailyMinutes(e) * (ctx.scheduleTypes.get(e.schedule_type_id)?.work_days || 6) * (days.length - absent) / 7);
+        const contract = Math.round(ctx.dailyMinutes(e) * ctx.workDays(e) * (days.length - absent) / 7);
         const planned = w.reduce((s2, a) => s2 + D.workedMinutes(a) - (a.extra_minutes || 0), 0);
         const extra = w.reduce((s2, a) => s2 + (a.extra_minutes || 0), 0);
         const realized = w.reduce((s2, a) => s2 + (a.worked_minutes || 0), 0);

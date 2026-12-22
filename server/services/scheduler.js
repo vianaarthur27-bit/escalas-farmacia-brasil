@@ -87,7 +87,7 @@ function generateSchedule(db, { year, month, branchIds = null, userId = null, us
   };
   const fnOf = (a) => a.function_id || ctx.employees.get(a.employee_id)?.function_id;
 
-  const shiftTimes = (e, shiftId) => computeTimes(ctx, e, shiftId);
+  const shiftTimes = (e, shiftId, d = null, b = null) => computeTimes(ctx, e, shiftId, b, d);
   /** Verifica descanso entre jornadas com o dia anterior e o seguinte. */
   function restOk(e, d, times) {
     if (!minRest) return true;
@@ -170,7 +170,7 @@ function generateSchedule(db, { year, month, branchIds = null, userId = null, us
       const reqRows = [...info.req].sort((r1, r2) => (ctx.functions.get(r2.function_id)?.level || 0) - (ctx.functions.get(r1.function_id)?.level || 0));
       for (const r of reqRows) {
         let missing = r.min_qty - already.filter((a) => a.shift_id === r.shift_id && fnOf(a) === r.function_id).length;
-        for (let pass = 1; pass <= 3 && missing > 0; pass++) {
+        for (let pass = 1; pass <= 2 && missing > 0; pass++) {
           while (missing > 0) {
             let best = null, bestScore = Infinity;
             for (const e of scope) {
@@ -183,7 +183,7 @@ function generateSchedule(db, { year, month, branchIds = null, userId = null, us
               if (!shiftAllowed(e, r.shift_id)) continue;
               if (e.unavailable_weekdays.includes(D.weekday(d))) continue;
               if (isSunday && e.fixed_off_weekdays.includes(0)) continue;
-              const times = shiftTimes(e, r.shift_id);
+              const times = shiftTimes(e, r.shift_id, d, b);
               if (!restOk(e, d, times)) continue;
               if (runBefore(e, d) + 1 > maxConsec) continue;
               let score = 0;
@@ -191,9 +191,9 @@ function generateSchedule(db, { year, month, branchIds = null, userId = null, us
                 if (maxConsecSundays && consecutiveSundaysBefore(e, d) + 1 > maxConsecSundays) continue;
                 const indivMax = e.max_sundays_month;
                 if (indivMax != null && monthSundays.get(e.id) + 1 > indivMax) continue;
-                if (pass < 3 && rules.max_sundays_month && monthSundays.get(e.id) + 1 > rules.max_sundays_month) continue;
+                if (rules.max_sundays_month && monthSundays.get(e.id) + 1 > rules.max_sundays_month) continue;
                 // viabilidade da folga anterior ao domingo
-                if (compOn && B > 0 && pass < 3) {
+                if (compOn && B > 0) {
                   const win = D.range(D.addDays(d, -B), D.addDays(d, -1));
                   const feasible = win.some((x) => {
                     const a = get(e.id, x);
@@ -212,7 +212,7 @@ function generateSchedule(db, { year, month, branchIds = null, userId = null, us
               // antecipa o dia seguinte (turno padrão) para não forçar violação de interjornada
               const nextD = D.addDays(d, 1);
               if (minRest && undecided(e.id, nextD) && e.default_shift_id) {
-                const nt = shiftTimes(e, e.default_shift_id);
+                const nt = shiftTimes(e, e.default_shift_id, nextD, ctx.homeBranchOn(e, nextD));
                 const endAbs = D.toMinutes(times.start_time) + D.spanMinutes(times.start_time, times.end_time);
                 if (1440 + D.toMinutes(nt.start_time) - endAbs < minRest) score += 20;
               }
@@ -274,15 +274,26 @@ function generateSchedule(db, { year, month, branchIds = null, userId = null, us
   const placeOff = (e, d, notes) => set(e.id, d, { kind: 'folga', branch_id: ctx.homeBranchOn(e, d), notes: notes || null });
   const isRestRow = (a) => a && (REST_KINDS.has(a.kind) || ABSENCE_KINDS.has(a.kind));
 
-  function bestDay(e, candidates, { sundayWorked = false } = {}) {
+  const maxRestRun = rules.max_consecutive_rest_days || 0;
+  const isOffRow = (a) => a && REST_KINDS.has(a.kind);
+  /** Tamanho do bloco de folgas que se forma se d virar folga. */
+  function restRunIf(e, d) {
+    let n = 1;
+    for (let x = D.addDays(d, -1); isOffRow(get(e.id, x)); x = D.addDays(x, -1)) n++;
+    for (let x = D.addDays(d, 1); isOffRow(get(e.id, x)); x = D.addDays(x, 1)) n++;
+    return n;
+  }
+  function bestDay(e, candidates0, { sundayWorked = false } = {}) {
+    // nunca forma bloco maior que o máximo de folgas consecutivas, se houver alternativa
+    const okRun = maxRestRun ? candidates0.filter((d) => restRunIf(e, d) <= maxRestRun) : candidates0;
+    const candidates = okRun.length ? okRun : candidates0;
     let best = null, bestScore = -Infinity;
     candidates.forEach((d, i) => {
       let s = slack(e, d) * 10;
       const prevOff = isRestRow(get(e.id, D.addDays(d, -1)));
       const nextOff = isRestRow(get(e.id, D.addDays(d, 1)));
-      const st = ctx.scheduleTypes.get(e.schedule_type_id);
-      if (st && st.rest_days >= 2 && (prevOff || nextOff)) s += 3; // 5x2: folgas emendadas
-      if (st && st.rest_days < 2 && (prevOff || nextOff)) s -= 2; // 6x1: espalha
+      if (ctx.restDays(e) >= 2 && (prevOff || nextOff)) s += 3; // 2 folgas: emendadas quando possível
+      if (ctx.restDays(e) < 2 && (prevOff || nextOff)) s -= 2; // 1 folga: espalha
       if (sundayWorked) s += i * 0.3;
       s += hash(e.id, d);
       if (s > bestScore) { bestScore = s; best = d; }
@@ -297,7 +308,7 @@ function generateSchedule(db, { year, month, branchIds = null, userId = null, us
       .sort((x, y) => x.free - y.free || x.j - y.j).map((x) => x.e);
 
     for (const e of order) {
-      const st = ctx.scheduleTypes.get(e.schedule_type_id) || { rest_days: 1 };
+      const st = { rest_days: ctx.restDays(e) };
       const rows = wdays.map((d) => get(e.id, d));
       const outsideUnknown = wdays.filter((d, i) => !inMonth(d) && !rows[i]);
       // folgas fixas que cairão fora do mês já contam como folga da semana
@@ -335,7 +346,13 @@ function generateSchedule(db, { year, month, branchIds = null, userId = null, us
         need--;
       }
       while (need > 0) {
-        const cands = free();
+        let cands = free();
+        if (maxRestRun) {
+          const ok = cands.filter((d) => restRunIf(e, d) <= maxRestRun);
+          // semana parcial (início do mês): sem alternativa, não forma bloco longo de folgas
+          if (!ok.length && unknownOutside > 0) break;
+          if (ok.length) cands = ok;
+        }
         if (!cands.length) break;
         placeOff(e, bestDay(e, cands, { sundayWorked: get(e.id, sunday)?.kind === 'trabalho' }));
         need--;
@@ -410,9 +427,9 @@ function generateSchedule(db, { year, month, branchIds = null, userId = null, us
         const anyShifts = [...ctx.shifts.values()].filter((x) => x.active).map((x) => x.id);
         ws.forEach((w) => {
           w.opts = shiftsFor(w.e);
-          w.okOpts = w.opts.filter((s) => restOk(w.e, d, shiftTimes(w.e, s)));
+          w.okOpts = w.opts.filter((s) => restOk(w.e, d, shiftTimes(w.e, s, d, b)));
           // nenhum turno exigido respeita o descanso: tenta qualquer turno permitido (posto excedente)
-          if (!w.okOpts.length) w.okOpts = anyShifts.filter((s) => shiftAllowed(w.e, s) && restOk(w.e, d, shiftTimes(w.e, s)));
+          if (!w.okOpts.length) w.okOpts = anyShifts.filter((s) => shiftAllowed(w.e, s) && restOk(w.e, d, shiftTimes(w.e, s, d, b)));
         });
         ws.sort((x, y) => (x.okOpts.length || 99) - (y.okOpts.length || 99) || hash(x.e.id, d) - hash(y.e.id, d));
         for (const w of ws) {
@@ -428,7 +445,7 @@ function generateSchedule(db, { year, month, branchIds = null, userId = null, us
             score += hash(w.e.id, d, s);
             if (score > bestScore) { bestScore = score; best = s; }
           }
-          Object.assign(w.a, { shift_id: best, ...shiftTimes(w.e, best) });
+          Object.assign(w.a, { shift_id: best, ...shiftTimes(w.e, best, d, b) });
           assigned.set(`${fn}|${best}`, cnt(fn, best) + 1);
         }
       }
@@ -442,12 +459,12 @@ function generateSchedule(db, { year, month, branchIds = null, userId = null, us
               .map((a) => ({ a, e: ctx.employees.get(a.employee_id) }))
               .filter(({ a, e }) => fnOf(a) !== r.function_id && ctx.canCover(e.function_id, r.function_id, true)
                 && cnt(fnOf(a), a.shift_id) > req(fnOf(a), a.shift_id) && shiftAllowed(e, r.shift_id)
-                && restOk(e, d, shiftTimes(e, r.shift_id)))
+                && restOk(e, d, shiftTimes(e, r.shift_id, d, b)))
               .sort((x, y) => (ctx.functions.get(x.e.function_id)?.level || 0) - (ctx.functions.get(y.e.function_id)?.level || 0))[0];
             if (!cand) break;
             const oldFn = fnOf(cand.a), oldShift = cand.a.shift_id;
             assigned.set(`${oldFn}|${oldShift}`, cnt(oldFn, oldShift) - 1);
-            Object.assign(cand.a, { function_id: r.function_id, shift_id: r.shift_id, ...shiftTimes(cand.e, r.shift_id),
+            Object.assign(cand.a, { function_id: r.function_id, shift_id: r.shift_id, ...shiftTimes(cand.e, r.shift_id, d, b),
               notes: `Cobrindo posto de ${ctx.functions.get(r.function_id)?.name}` });
             assigned.set(`${r.function_id}|${r.shift_id}`, cnt(r.function_id, r.shift_id) + 1);
             deficit--;
@@ -484,7 +501,7 @@ function generateSchedule(db, { year, month, branchIds = null, userId = null, us
             .filter(({ a, e }) => ctx.canCover(e.function_id, fn, allowSubst) && shiftAllowed(e, s) && a.shift_id !== s)
             .sort((x, y) => (x.e.function_id === fn ? 0 : 1) - (y.e.function_id === fn ? 0 : 1));
           for (const { a, e } of cands) {
-            const target = shiftTimes(e, s);
+            const target = shiftTimes(e, s, d, b);
             const apply = () => {
               const k0 = `${fnOf(a)}|${a.shift_id}`;
               cc.cntMap.set(k0, cc.cntMap.get(k0) - 1);
@@ -505,7 +522,7 @@ function generateSchedule(db, { year, month, branchIds = null, userId = null, us
               let fixed = false;
               for (const alt of anyShiftIds.filter((x) => x !== na.shift_id && shiftAllowed(e, x))) {
                 if (ncc.reqMap.get(`${fnOf(na)}|${alt}`) === undefined && ncc.reqMap.size && !anyShiftIds.includes(alt)) continue;
-                Object.assign(na, { shift_id: alt, ...shiftTimes(e, alt) });
+                Object.assign(na, { shift_id: alt, ...shiftTimes(e, alt, nd, na.branch_id) });
                 if (restOk(e, nd, na) && restOk(e, d, target)) { fixed = true; break; }
               }
               if (fixed) { apply(); break; }
@@ -546,7 +563,7 @@ function generateSchedule(db, { year, month, branchIds = null, userId = null, us
               if (!src) continue;
               const k2 = `${fnOf(a)}|${a.shift_id}`;
               if ((src.cntMap.get(k2) || 0) <= (src.reqMap.get(k2) || 0)) continue; // sem excedente na origem
-              if (!restOk(e, d, shiftTimes(e, s))) continue;
+              if (!restOk(e, d, shiftTimes(e, s, d, b))) continue;
               const score = (e.function_id === fn ? 0 : 10) + (a.shift_id === s ? 0 : 3) + (ctx.homeBranchOn(e, d) === a.branch_id ? 0 : 1) + hash(e.id, d);
               if (score < bestScore) { bestScore = score; best = { e, a, src, k2 }; }
             }
@@ -554,7 +571,7 @@ function generateSchedule(db, { year, month, branchIds = null, userId = null, us
             const { e, a, src, k2 } = best;
             src.cntMap.set(k2, src.cntMap.get(k2) - 1);
             const fromName = ctx.branches.get(a.branch_id)?.name;
-            Object.assign(a, { branch_id: b, function_id: fn, shift_id: s, ...shiftTimes(e, s), notes: `Remanejamento automático (origem: ${fromName})` });
+            Object.assign(a, { branch_id: b, function_id: fn, shift_id: s, ...shiftTimes(e, s, d, b), notes: `Remanejamento automático (origem: ${fromName})` });
             st.cntMap.set(key, (st.cntMap.get(key) || 0) + 1);
             deficit--;
             autoMoves++;

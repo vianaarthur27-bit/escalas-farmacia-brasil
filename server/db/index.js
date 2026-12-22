@@ -79,6 +79,11 @@ function seedDefaults(d) {
     DEFAULT_RULES.forEach((r, i) => insRule.run({
       ...r, value: JSON.stringify(r.value), options: r.options ? JSON.stringify(r.options) : null, sort_order: i,
     }));
+    // EC 141/2026: atualiza valores que ainda estão no padrão antigo (44h semanais)
+    d.prepare(`UPDATE rules SET value='2520', label=@label, description=@description WHERE key='max_weekly_minutes' AND value='2640'`)
+      .run(DEFAULT_RULES.find((r) => r.key === 'max_weekly_minutes'));
+    d.prepare(`UPDATE rules SET label=@label, description=@description WHERE key='enforce_weekly_rest_by_type'`)
+      .run(DEFAULT_RULES.find((r) => r.key === 'enforce_weekly_rest_by_type'));
     // Feriados nacionais/estaduais do ano corrente e do próximo
     const y = new Date().getFullYear();
     const insH = d.prepare('INSERT OR IGNORE INTO holidays (date,name,scope,city,branch_id) VALUES (?,?,?,?,?)');

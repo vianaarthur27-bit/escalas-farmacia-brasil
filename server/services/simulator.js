@@ -57,6 +57,8 @@ function compute(base, rules, params = {}) {
   const typeById = Object.fromEntries(base.types.map((t) => [t.id, t]));
   const compAfterLoss = rules.sunday_comp_enabled !== false && (rules.sunday_comp_after_days ?? 6) < 7;
 
+  // EC 141/2026: repouso semanal mínimo limita os dias de trabalho por semana
+  const capWD = (w) => Math.max(1, Math.min(w || 6, 7 - (rules.min_weekly_rest_days || 0)));
   // Quadro (com conversão de escala e contratações simuladas)
   const staff = base.employees.map((e) => {
     let workDays = e.work_days, typeCode = e.type_code;
@@ -67,13 +69,13 @@ function compute(base, rules, params = {}) {
       if (t) { workDays = t.work_days; typeCode = t.code; }
     }
     const unavailable = e.status === 'afastado' || base.absentNow.has(e.id);
-    return { id: e.id, name: e.name, branch_id: e.branch_id, function_id: e.function_id, workDays, typeCode, can_float: !!e.can_float, unavailable, virtual: false };
+    return { id: e.id, name: e.name, branch_id: e.branch_id, function_id: e.function_id, workDays: capWD(workDays), typeCode, can_float: !!e.can_float, unavailable, virtual: false };
   });
   for (const h of params.hires || []) {
     const t = typeById[h.schedule_type_id] || typeByCode['6x1'] || base.types[0];
     for (let i = 0; i < (Number(h.qty) || 0); i++) {
       staff.push({ id: `novo-${h.branch_id}-${h.function_id}-${i}`, name: 'Nova contratação', branch_id: Number(h.branch_id), function_id: Number(h.function_id),
-        workDays: t.work_days, typeCode: t.code, can_float: !!h.can_float, unavailable: false, virtual: true });
+        workDays: capWD(t.work_days), typeCode: t.code, can_float: !!h.can_float, unavailable: false, virtual: true });
     }
   }
   const eligibility = new Map();
@@ -103,7 +105,7 @@ function compute(base, rules, params = {}) {
       const S = perDay[0];
       const peak = Math.max(...perDay);
       const avgWork = available.length ? available.reduce((s, x) => s + x.workDays, 0) / available.length
-        : (typeByCode['6x1']?.work_days || 6);
+        : capWD(typeByCode['6x1']?.work_days || 6);
       // perda média por folga pós-domingo (6x1 que alterna domingos trabalhados/folgados)
       const nGuess = Math.max(available.length, 1);
       const sFrac = S ? Math.min(1, S / nGuess) : 0;

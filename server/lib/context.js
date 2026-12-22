@@ -155,11 +155,28 @@ function loadContext(db, start, end, opts = {}) {
     if (empFunctionId === requiredFunctionId) return true;
     return allowSubstitution && !!coverage.get(empFunctionId)?.has(requiredFunctionId);
   }
-  /** Minutos diários contratuais do funcionário. */
+  /** Folgas por semana: as do tipo de escala, nunca menos que o repouso mínimo legal (EC 141: 2 dias). */
+  function restDays(emp) {
+    const st = scheduleTypes.get(emp.schedule_type_id);
+    return Math.min(6, Math.max(st?.rest_days ?? 1, rules.min_weekly_rest_days || 0));
+  }
+  function workDays(emp) {
+    const st = scheduleTypes.get(emp.schedule_type_id);
+    return Math.max(1, Math.min(st?.work_days || 6, 7 - restDays(emp)));
+  }
+  /** Limite semanal de jornada normal (minutos) na data (EC 141: 42h; 40h a partir de 16/12/2027). */
+  function weeklyLimit(date = start) {
+    let lim = rules.max_weekly_minutes || Infinity;
+    if (rules.ec141_40h_from_2027 !== false && date >= '2027-12-16') lim = Math.min(lim, 2400);
+    return lim;
+  }
+  /** Minutos diários contratuais do funcionário (jornada semanal limitada ao teto legal, dividida pelos dias de trabalho). */
   function dailyMinutes(emp) {
     const st = scheduleTypes.get(emp.schedule_type_id);
-    const wd = st?.work_days || 6;
-    return Math.round(((emp.weekly_hours || st?.weekly_hours || 44) * 60) / wd);
+    const weekly = Math.min((emp.weekly_hours || st?.weekly_hours || 44) * 60, weeklyLimit());
+    let m = Math.round(weekly / workDays(emp));
+    if (rules.max_daily_normal_minutes) m = Math.min(m, rules.max_daily_normal_minutes);
+    return m;
   }
 
   // Escalas existentes
@@ -172,7 +189,7 @@ function loadContext(db, start, end, opts = {}) {
   return {
     db, start, end, loadStart, loadEnd, rules, ruleMeta,
     functions, coverage, shifts, scheduleTypes, branches, employees, assignments,
-    holidayFor, dayInfo, homeBranchOn, eligibleBranches, absenceOn, unavailableReason, canCover, dailyMinutes,
+    holidayFor, dayInfo, homeBranchOn, eligibleBranches, absenceOn, unavailableReason, canCover, dailyMinutes, restDays, workDays, weeklyLimit,
   };
 }
 
