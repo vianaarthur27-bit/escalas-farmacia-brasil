@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, ArrowLeftRight, CalendarPlus, Edit3, Trash2, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth, useCatalog } from '../lib/auth';
@@ -57,9 +57,10 @@ function TransferForm({ emp, onClose, onSaved }) {
 export default function EmployeeDetail() {
   const { id } = useParams();
   const cat = useCatalog();
-  const { can } = useAuth();
+  const { can, user } = useAuth();
   const toast = useToast();
   const confirm = useConfirm();
+  const navigate = useNavigate();
   const { data: e, loading, error, reload } = useApi(`/employees/${id}`);
   const [year, month, setMonth] = useMonth();
   const [tab, setTab] = useState('escala');
@@ -97,6 +98,13 @@ export default function EmployeeDetail() {
           <button className="btn" onClick={() => setModal('abs')}><CalendarPlus size={15} />Férias/afastamento</button>
           {can('transfers:write') && <button className="btn" onClick={() => setModal('transfer')}><ArrowLeftRight size={15} />Transferir</button>}
           <button className="btn primary" onClick={() => setModal('edit')}><Edit3 size={15} />Editar</button>
+          {['admin', 'gestor'].includes(user.role) && (
+          <button className="btn ghost" style={{ color: 'var(--red)' }} onClick={async () => {
+            if (!(await confirm({ title: `Excluir ${e.name}?`, danger: true, confirmText: 'Excluir definitivamente',
+              message: 'O cadastro será apagado junto com todas as escalas, férias, afastamentos e transferências deste funcionário. Não é possível desfazer. Se a pessoa saiu da empresa e você quer manter o histórico, use Editar e mude a situação para "Desligado".' }))) return;
+            try { await api.del(`/employees/${e.id}`); toast.success(`${e.name} foi excluído(a).`); navigate('/funcionarios', { replace: true }); } catch (err) { toast.error(err); }
+          }}><Trash2 size={15} />Excluir</button>
+          )}
         </div>}
       </div>
       <Tabs value={tab} onChange={setTab} tabs={[

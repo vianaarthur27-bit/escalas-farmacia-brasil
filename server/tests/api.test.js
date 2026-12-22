@@ -64,3 +64,18 @@ test('relatórios exportam PDF e Excel', async () => {
     }
   }
 });
+
+test('exclusão de funcionário: só admin/gestor, remove escalas e fica no histórico', async () => {
+  const admin = await login('admin@farmaciabrasil.local', 'admin123');
+  const db = getDb();
+  const e = db.prepare(`SELECT e.* FROM employees e WHERE EXISTS (SELECT 1 FROM assignments a WHERE a.employee_id = e.id) LIMIT 1`).get();
+  const ro = await login('consulta@teste.local', 'senha-forte-1');
+  assert.strictEqual((await call('DELETE', `/employees/${e.id}`, ro)).status, 403);
+  const r = await call('DELETE', `/employees/${e.id}`, admin);
+  assert.strictEqual(r.status, 200);
+  assert.ok(r.body.removed.escalas > 0);
+  assert.strictEqual(db.prepare('SELECT COUNT(*) c FROM employees WHERE id = ?').get(e.id).c, 0);
+  assert.strictEqual(db.prepare('SELECT COUNT(*) c FROM assignments WHERE employee_id = ?').get(e.id).c, 0);
+  assert.ok(db.prepare(`SELECT 1 FROM audit_log WHERE entity = 'funcionario' AND action = 'delete' AND entity_id = ?`).get(String(e.id)));
+  assert.strictEqual((await call('DELETE', `/employees/${e.id}`, admin)).status, 404);
+});

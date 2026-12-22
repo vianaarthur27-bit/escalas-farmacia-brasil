@@ -1,7 +1,7 @@
 'use strict';
 const router = require('express').Router();
 const { getDb } = require('../db');
-const { requirePerm, canBranch } = require('../middleware/auth');
+const { requirePerm, requireRole, canBranch } = require('../middleware/auth');
 const { audit } = require('../lib/audit');
 const { employeeSundayHistory } = require('../services/sundays');
 const { ah, HttpError, required, bool, json, isDate, isTime } = require('../lib/http');
@@ -111,6 +111,23 @@ router.put('/:id', requirePerm('employees:write'), ah(async (req, res) => {
       before: Object.fromEntries(changed.map((c) => [c, cur[c]])), after: Object.fromEntries(changed.map((c) => [c, data[c]])) });
   })();
   res.json({ ok: true });
+}));
+
+// Exclusão definitiva: remove também escalas, férias/afastamentos, transferências e vínculos (ON DELETE CASCADE).
+// Restrita a administradores e gestores; o histórico de auditoria guarda uma cópia do cadastro.
+router.delete('/:id', requireRole('admin', 'gestor'), ah(async (req, res) => {
+  const db = getDb();
+  const cur = db.prepare('SELECT * FROM employees WHERE id = ?').get(req.params.id);
+  if (!cur) throw new HttpError(404, 'Funcionário não encontrado.');
+  const count = (t) => db.prepare(`SELECT COUNT(*) c FROM ${t} WHERE employee_id = ?`).get(cur.id).c;
+  const removed = { escalas: count('assignments'), ausencias: count('employee_absences'), transferencias: count('transfers') };
+  db.transaction(() => {
+    db.prepare('DELETE FROM employees WHERE id = ?').run(cur.id);
+    audit(db, { userId: req.user.id, userName: req.user.name, action: 'delete', entity: 'funcionario', entityId: cur.id, branchId: cur.branch_id,
+      summary: `Funcionário ${cur.name} (matrícula ${cur.registration}) excluído, com ${removed.escalas} dia(s) de escala, ${removed.ausencias} ausência(s) e ${removed.transferencias} transferência(s)`,
+      before: { ...cur, removed } });
+  })();
+  res.json({ ok: true, removed });
 }));
 
 // ---------------------------------------------------------------- ausências (férias, afastamentos…)
