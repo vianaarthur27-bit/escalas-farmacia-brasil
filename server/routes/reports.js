@@ -1,7 +1,7 @@
 'use strict';
 const router = require('express').Router();
 const { getDb } = require('../db');
-const { loadContext } = require('../lib/context');
+const { loadContext, setupIssues } = require('../lib/context');
 const { validate, coverageMatrix } = require('../services/validator');
 const { simulate } = require('../services/simulator');
 const { scheduleXlsx, schedulePdf, tableXlsx, tablePdf } = require('../services/exporter');
@@ -85,6 +85,7 @@ router.get('/dashboard', ah(async (req, res) => {
   const alerts = [];
   const notGenerated = branches.filter((b) => !periods.find((p) => p.branch_id === b.id) && !assignments.some((a) => a.branch_id === b.id));
   if (notGenerated.length) alerts.push({ level: 'alerta', type: 'sem_escala', message: `${notGenerated.length} filial(is) sem escala em ${D.MONTH_NAMES[month - 1]}: ${notGenerated.map((b) => b.code).join(', ')}.`, link: '/escalas' });
+  for (const si of setupIssues(ctx, bIds)) alerts.push({ level: 'alerta', type: si.type, message: si.message, link: si.link });
   if (summary.bloqueio) alerts.push({ level: 'bloqueio', type: 'conflitos', message: `${summary.bloqueio} conflito(s) com regras de bloqueio na escala do mês.`, link: '/escalas' });
   const def = issues.filter((i) => i.code === 'cobertura');
   if (def.length) alerts.push({ level: 'alerta', type: 'cobertura', message: `${def.reduce((s, i) => s + (i.deficit || 1), 0)} posto(s)-turno descobertos no mês em ${new Set(def.map((i) => i.branch_id)).size} filial(is).`, link: '/remanejamentos' });

@@ -176,4 +176,27 @@ function loadContext(db, start, end, opts = {}) {
   };
 }
 
-module.exports = { loadContext, loadRules, parseJson, REST_KINDS, ABSENCE_KINDS };
+/**
+ * Problemas de configuração das filiais que impedem a geração de cobrir domingos/feriados
+ * ou de garantir cobertura (ex.: loja aberta no domingo sem postos de domingo).
+ */
+function setupIssues(ctx, branchIds = null) {
+  const out = [];
+  for (const b of ctx.branches.values()) {
+    if (!b.active || (branchIds && !branchIds.includes(b.id))) continue;
+    const total = (wd) => (b.req[wd] || []).reduce((s, r) => s + r.min_qty, 0);
+    const any = [0, 1, 2, 3, 4, 5, 6, 7].some((wd) => total(wd) > 0);
+    const sundayOpen = !!b.opens_sunday && !(b.hours[0] && b.hours[0].closed);
+    const base = { branch_id: b.id, branch_code: b.code, branch_name: b.name, link: `/filiais/${b.id}` };
+    if (!any) {
+      out.push({ ...base, type: 'sem_postos', message: `${b.name}: nenhum posto mínimo cadastrado. A escala segue só a jornada de cada um, sem garantir cobertura, e ninguém é escalado em domingos e feriados.` });
+      continue;
+    }
+    if (sundayOpen && !total(0)) out.push({ ...base, type: 'domingo_sem_postos', message: `${b.name}: abre aos domingos, mas não tem postos cadastrados para domingo. Ninguém será escalado no domingo.` });
+    if (!sundayOpen && total(0)) out.push({ ...base, type: 'domingo_fechado', message: `${b.name}: tem postos de domingo cadastrados, mas está marcada como fechada aos domingos (Horário de funcionamento).` });
+    if (b.opens_holiday && !total(7) && !total(0)) out.push({ ...base, type: 'feriado_sem_postos', message: `${b.name}: abre em feriados, mas não tem postos para feriado nem para domingo. Ninguém será escalado nos feriados.` });
+  }
+  return out;
+}
+
+module.exports = { setupIssues, loadContext, loadRules, parseJson, REST_KINDS, ABSENCE_KINDS };

@@ -26,7 +26,7 @@
  *  8. Gravação (preservando ajustes travados), histórico e validação final.
  */
 const D = require('../lib/dates');
-const { loadContext, loadRules, REST_KINDS, ABSENCE_KINDS } = require('../lib/context');
+const { loadContext, loadRules, REST_KINDS, ABSENCE_KINDS, setupIssues } = require('../lib/context');
 const { validate, coverageMatrix } = require('./validator');
 const { audit } = require('../lib/audit');
 const { computeTimes } = require('../lib/times');
@@ -603,6 +603,7 @@ function generateSchedule(db, { year, month, branchIds = null, userId = null, us
     issues: summary,
     deficits: issues.filter((i) => i.code === 'cobertura').length,
     preservedManual: scope.reduce((s, e) => s + [...plan.get(e.id).values()].filter((a) => a._fixed).length, 0),
+    setup: setupIssues(ctx, branchList),
   };
 
   if (!dryRun) {

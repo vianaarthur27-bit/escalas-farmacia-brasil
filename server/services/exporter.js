@@ -68,110 +68,181 @@ function loadMonth(db, year, month, branchIds) {
 
 const hm = (min) => `${Math.floor(min / 60)}:${String(min % 60).padStart(2, '0')}`;
 
+/** Entrada e saída efetivas do dia (horas extras são somadas ao fim da jornada). */
+function dayTimes(a) {
+  if (!a || a.kind !== 'trabalho' || !a.start_time || !a.end_time) return null;
+  return { in: a.start_time, out: D.fromMinutes(D.toMinutes(a.end_time) + (a.extra_minutes || 0)), brk: a.break_minutes || 0 };
+}
+/** Conteúdo da célula: horários (trabalho) ou código (folga, férias…). */
+function dayCell(a, branch, home, branchesById) {
+  if (!a) return { kind: null, lines: [''] };
+  const elsewhere = a.kind === 'trabalho' && a.branch_id && a.branch_id !== branch.id;
+  if (!home && (a.kind !== 'trabalho' || elsewhere)) return { kind: null, lines: [''] };
+  if (a.kind !== 'trabalho') return { kind: a.kind, lines: [KIND_CODES[a.kind] || a.kind] };
+  const t = dayTimes(a);
+  if (!t) return { kind: 'trabalho', lines: ['T'] };
+  const lines = [t.in, t.out];
+  if (elsewhere) lines.push(`em ${branchesById.get(a.branch_id)?.code || 'outra'}`);
+  return { kind: 'trabalho', lines, extra: !!a.extra_minutes, elsewhere };
+}
+function breakNote(rows) {
+  const set = new Set();
+  for (const r of rows) for (const a of r.byDate.values()) if (a.kind === 'trabalho' && a.start_time) set.add(a.break_minutes || 0);
+  const v = [...set].sort((x, y) => y - x);
+  if (!v.length) return '';
+  const f = (m) => (m >= 60 && m % 60 === 0 ? `${m / 60}h` : `${m} min`);
+  return v.length === 1 ? `Intervalo de ${f(v[0])} dentro do período entre a entrada e a saída.`
+    : `Intervalos de ${v.map(f).join(' ou ')} (conforme a jornada) dentro do período entre a entrada e a saída.`;
+}
+const LEGEND = 'Cada dia mostra o horário de ENTRADA (em cima) e de SAÍDA (embaixo). F = folga · FF = folga de feriado · CP = folga compensatória · FÉ = férias · AF = afastamento · FT = falta · "em XXX" = trabalha naquele dia em outra filial · fundo amarelo = com hora extra (já somada na saída) · fundo roxo = domingo.';
+
 async function scheduleXlsx(db, { year, month, branchIds = null }) {
   const data = loadMonth(db, year, month, branchIds);
+  const branchesById = new Map(db.prepare('SELECT id, code, name FROM branches').all().map((b) => [b.id, b]));
   const wb = new ExcelJS.Workbook();
   wb.creator = 'Farmácia Brasil – Gestão de Escalas';
   for (const { branch, rows } of data.branches) {
-    const ws = wb.addWorksheet(branch.code.slice(0, 28), { views: [{ state: 'frozen', xSplit: 3, ySplit: 4 }], pageSetup: { orientation: 'landscape', fitToPage: true, paperSize: 9 } });
-    ws.mergeCells(1, 1, 1, 8);
+    const ws = wb.addWorksheet(branch.code.slice(0, 28), { views: [{ state: 'frozen', xSplit: 3, ySplit: 4 }],
+      pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, paperSize: 9 } });
+    ws.mergeCells(1, 1, 1, 12);
     ws.getCell(1, 1).value = `${branch.name} – Escala de ${D.MONTH_NAMES[month - 1]}/${year}`;
     ws.getCell(1, 1).font = { bold: true, size: 14 };
-    ws.getCell(2, 1).value = 'Legenda: M/I/T = turno · F = folga · FF = folga feriado · CP = compensação · FÉ = férias · AF = afastamento · * = em outra filial · + = hora extra · Totais de quem vem de outra filial consideram apenas os dias nesta filial';
+    ws.mergeCells(2, 1, 2, 30);
+    ws.getCell(2, 1).value = `${LEGEND} ${breakNote(rows)}`;
     ws.getCell(2, 1).font = { size: 9, italic: true };
-    const head = ['Matrícula', 'Nome', 'Função', ...data.days.map((d) => `${D.WEEKDAY_SHORT[D.weekday(d)]}\n${d.slice(8)}`), 'Trab.', 'Folgas', 'Dom.', 'Horas', 'Extras'];
+    ws.getCell(2, 1).alignment = { wrapText: true, vertical: 'top' };
+    ws.getRow(2).height = 30;
+    const head = ['Matrícula', 'Nome', 'Função', ...data.days.map((d) => `${D.WEEKDAY_SHORT[D.weekday(d)]}\n${d.slice(8)}`), 'Dias trab.', 'Folgas', 'Domingos', 'Horas', 'Extras'];
     const hr = ws.getRow(4);
     hr.values = head;
-    hr.font = { bold: true, size: 9 };
-    hr.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
     hr.height = 28;
-    head.forEach((_, i) => { hr.getCell(i + 1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F3D3E' } }; hr.getCell(i + 1).font = { bold: true, size: 9, color: { argb: 'FFFFFFFF' } }; });
-    ws.getColumn(1).width = 10; ws.getColumn(2).width = 28; ws.getColumn(3).width = 16;
-    data.days.forEach((_, i) => { ws.getColumn(4 + i).width = 5; });
+    head.forEach((_, i) => { const c = hr.getCell(i + 1); c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F3D3E' } }; c.font = { bold: true, size: 9, color: { argb: 'FFFFFFFF' } }; c.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true }; });
+    ws.getColumn(1).width = 10; ws.getColumn(2).width = 30; ws.getColumn(3).width = 16;
+    data.days.forEach((_, i) => { ws.getColumn(4 + i).width = 7; });
     rows.forEach((r, idx) => {
-      const vals = [r.employee.registration, r.employee.name, data.functions.get(r.employee.function_id)?.name || '',
-        ...data.days.map((d) => {
-          const a = r.byDate.get(d);
-          if (!r.home && a && (a.kind !== 'trabalho' || a.branch_id !== branch.id)) return '';
-          return cellCode(a, data.shifts, r.employee.branch_id);
-        }),
-        r.totals.work, r.totals.off, r.totals.sundays, hm(r.totals.minutes), hm(r.totals.extra)];
+      const cells = data.days.map((d) => dayCell(r.byDate.get(d), branch, r.home, branchesById));
       const row = ws.getRow(5 + idx);
-      row.values = vals;
+      row.values = [r.employee.registration, r.employee.name + (r.home ? '' : ' (outra filial)'), data.functions.get(r.employee.function_id)?.name || '',
+        ...cells.map((c) => c.lines.join('\n')), r.totals.work, r.totals.off, r.totals.sundays, hm(r.totals.minutes), hm(r.totals.extra)];
+      row.height = cells.some((c) => c.lines.length > 2) ? 38 : 27;
       row.font = { size: 9 };
+      [1, 2, 3].forEach((i) => { row.getCell(i).alignment = { vertical: 'middle' }; });
       data.days.forEach((d, i) => {
-        const a = r.byDate.get(d);
         const c = row.getCell(4 + i);
-        c.alignment = { horizontal: 'center' };
-        const color = (!r.home && a && a.branch_id !== branch.id) ? null : cellColor(a, d);
+        const cell = cells[i];
+        c.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+        const color = !cell.kind ? null : cell.extra ? COLORS.extra : cell.kind === 'trabalho' ? (D.weekday(d) === 0 ? COLORS.domingo : COLORS.trabalho) : COLORS[cell.kind];
         if (color) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: `FF${color}` } };
+        if (cell.kind && cell.kind !== 'trabalho') c.font = { size: 9, bold: true, color: { argb: 'FF475569' } };
         c.border = { top: { style: 'hair' }, bottom: { style: 'hair' }, left: { style: 'hair' }, right: { style: 'hair' } };
       });
+      for (let i = 4 + data.days.length; i <= head.length; i++) { row.getCell(i).alignment = { horizontal: 'center', vertical: 'middle' }; }
     });
-    // Linha de cobertura
     const covRow = ws.getRow(6 + rows.length);
-    covRow.getCell(2).value = 'Trabalhando no dia';
+    covRow.getCell(2).value = 'Pessoas trabalhando no dia';
     covRow.getCell(2).font = { bold: true, size: 9 };
     data.days.forEach((d, i) => {
-      covRow.getCell(4 + i).value = rows.filter((r) => { const a = r.byDate.get(d); return a && a.kind === 'trabalho' && a.branch_id === branch.id; }).length;
-      covRow.getCell(4 + i).alignment = { horizontal: 'center' };
-      covRow.getCell(4 + i).font = { bold: true, size: 9 };
+      const c = covRow.getCell(4 + i);
+      c.value = rows.filter((r) => { const a = r.byDate.get(d); return a && a.kind === 'trabalho' && a.branch_id === branch.id; }).length;
+      c.alignment = { horizontal: 'center' }; c.font = { bold: true, size: 9 };
     });
-    // Horários por turno
-    const shRow = 8 + rows.length;
-    ws.getCell(shRow, 2).value = 'Turnos';
-    ws.getCell(shRow, 2).font = { bold: true };
-    [...data.shifts.values()].forEach((s, i) => { ws.getCell(shRow + 1 + i, 2).value = `${s.code} – ${s.name}: ${s.start_time} às ${s.end_time} (intervalo ${s.break_minutes} min)`; });
+    ws.pageSetup.printTitlesRow = '4:4';
   }
   if (!data.branches.length) wb.addWorksheet('Sem dados');
   return wb.xlsx.writeBuffer();
 }
 
-/** PDF da escala mensal (uma página por filial, paisagem A4). */
+/**
+ * PDF da escala mensal com entrada e saída de cada dia. A4 paisagem, mês dividido em
+ * duas partes (1–16 e 17–fim) para os horários ficarem legíveis; totais na última parte.
+ */
 function schedulePdf(db, { year, month, branchIds = null }) {
   const data = loadMonth(db, year, month, branchIds);
+  const branchesById = new Map(db.prepare('SELECT id, code, name FROM branches').all().map((b) => [b.id, b]));
   const doc = new PDFDocument({ size: 'A4', layout: 'landscape', margin: 24, bufferPages: true });
   const chunks = [];
   doc.on('data', (c) => chunks.push(c));
   const done = new Promise((resolve) => doc.on('end', () => resolve(Buffer.concat(chunks))));
-  const W = doc.page.width - 48;
-  data.branches.forEach(({ branch, rows }, bi) => {
-    if (bi) doc.addPage();
-    header(doc, `${branch.name} – Escala de ${D.MONTH_NAMES[month - 1]}/${year}`, `${branch.address || ''} ${branch.city ? `– ${branch.city}` : ''}`);
-    const nameW = 120, totW = 4 * 26;
-    const dayW = (W - nameW - totW) / data.days.length;
-    const rowH = Math.min(14, (doc.page.height - 140) / Math.max(rows.length + 2, 1));
-    let y = doc.y + 4;
-    const drawHead = () => {
-      doc.fontSize(6.5).fillColor('#ffffff');
-      doc.rect(24, y, W, 18).fill('#0f3d3e');
-      doc.fillColor('#ffffff').text('Funcionário', 28, y + 5, { width: nameW });
-      data.days.forEach((d, i) => {
-        doc.text(`${D.WEEKDAY_SHORT[D.weekday(d)][0]}\n${d.slice(8)}`, 24 + nameW + i * dayW, y + 1.5, { width: dayW, align: 'center', lineGap: -1 });
+  const X = 24, W = doc.page.width - 48, BOTTOM = doc.page.height - 34;
+  const half = Math.ceil(data.days.length / 2);
+  const blocks = [data.days.slice(0, half), data.days.slice(half)];
+  let first = true;
+  data.branches.forEach(({ branch, rows }) => {
+    const note = breakNote(rows);
+    blocks.forEach((days, bi) => {
+      const last = bi === blocks.length - 1;
+      if (!first) doc.addPage();
+      first = false;
+      const title = `${branch.name} – Escala de ${D.MONTH_NAMES[month - 1]}/${year}`;
+      const sub = `Dias ${days[0].slice(8)} a ${days[days.length - 1].slice(8)} · ${[branch.address, branch.city].filter(Boolean).join(' – ')}`;
+      header(doc, title, sub);
+      const nameW = 150, totCols = last ? ['Dias', 'Folgas', 'Dom.', 'Horas'] : [], totW = 30;
+      const dayW = (W - nameW - totCols.length * totW) / days.length;
+      const headH = 22;
+      let y = doc.y + 2;
+      const drawHead = () => {
+        doc.rect(X, y, W, headH).fill('#0f3d3e');
+        doc.fillColor('#ffffff').font('Helvetica-Bold').fontSize(7.5).text('Funcionário', X + 4, y + 7.5, { width: nameW - 8, lineBreak: false });
+        days.forEach((d, i) => {
+          const sun = D.weekday(d) === 0;
+          if (sun) doc.rect(X + nameW + i * dayW, y, dayW, headH).fill('#4c1d95');
+          doc.fillColor('#ffffff').fontSize(6.5).text(D.WEEKDAY_SHORT[D.weekday(d)], X + nameW + i * dayW, y + 3, { width: dayW, align: 'center', lineBreak: false });
+          doc.fontSize(8.5).text(d.slice(8), X + nameW + i * dayW, y + 11, { width: dayW, align: 'center', lineBreak: false });
+        });
+        totCols.forEach((t, i) => doc.fontSize(7).text(t, X + nameW + days.length * dayW + i * totW, y + 7.5, { width: totW, align: 'center', lineBreak: false }));
+        doc.font('Helvetica');
+        y += headH;
+      };
+      drawHead();
+      // quem vem de outra filial só aparece se trabalha aqui em algum dia deste bloco
+      const blockRows = rows.filter((r) => r.home || days.some((d) => { const a = r.byDate.get(d); return a && a.kind === 'trabalho' && a.branch_id === branch.id; }));
+      const fixedH = 16 + 8 + 26; // linha "pessoas trabalhando" + espaço + legenda
+      const fitH = (BOTTOM - y - fixedH) / Math.max(blockRows.length, 1);
+      const baseH = Math.max(18, Math.min(21, fitH));
+      blockRows.forEach((r, idx) => {
+        const cells = days.map((d) => dayCell(r.byDate.get(d), branch, r.home, branchesById));
+        const rowH = cells.some((c) => c.lines.length > 2) ? baseH + 6 : baseH;
+        const off = (rowH - 17) / 2;
+        if (y + rowH > BOTTOM) { doc.addPage(); header(doc, title, `${sub} (continuação)`); y = doc.y + 2; drawHead(); }
+        if (idx % 2) doc.rect(X, y, W, rowH).fill('#f8fafc');
+        const fn = data.functions.get(r.employee.function_id)?.name || '';
+        doc.fillColor('#0f172a').font('Helvetica-Bold').fontSize(7.2).text(r.employee.name, X + 4, y + off + 0.5, { width: nameW - 8, lineBreak: false, ellipsis: true });
+        doc.font('Helvetica').fillColor('#64748b').fontSize(6.3).text(`${fn}${r.home ? '' : ' · de outra filial'}`, X + 4, y + off + 9, { width: nameW - 8, lineBreak: false, ellipsis: true });
+        days.forEach((d, i) => {
+          const c = cells[i];
+          const x = X + nameW + i * dayW;
+          const color = !c.kind ? null : c.extra ? COLORS.extra : c.kind === 'trabalho' ? (D.weekday(d) === 0 ? COLORS.domingo : COLORS.trabalho) : COLORS[c.kind];
+          if (color) doc.rect(x + 0.6, y + 0.6, dayW - 1.2, rowH - 1.2).fill(`#${color}`);
+          if (c.kind === 'trabalho' && c.lines.length >= 2) {
+            doc.fillColor('#0f172a').font('Helvetica-Bold').fontSize(7.2).text(c.lines[0], x, y + off, { width: dayW, align: 'center', lineBreak: false });
+            doc.font('Helvetica').fontSize(7.2).text(c.lines[1], x, y + off + 8.5, { width: dayW, align: 'center', lineBreak: false });
+            if (c.lines[2]) doc.fillColor('#7c3aed').fontSize(5.6).text(c.lines[2], x, y + off + 16.5, { width: dayW, align: 'center', lineBreak: false });
+          } else {
+            doc.fillColor('#475569').font('Helvetica-Bold').fontSize(7.5).text(c.lines[0], x, y + rowH / 2 - 3.5, { width: dayW, align: 'center', lineBreak: false });
+            doc.font('Helvetica');
+          }
+        });
+        if (last) {
+          const tx = X + nameW + days.length * dayW;
+          doc.fillColor('#0f172a').fontSize(7.2);
+          [r.totals.work, r.totals.off, r.totals.sundays, hm(r.totals.minutes)].forEach((v, i) => doc.text(String(v), tx + i * totW, y + rowH / 2 - 3.5, { width: totW, align: 'center', lineBreak: false }));
+        }
+        doc.moveTo(X, y + rowH).lineTo(X + W, y + rowH).lineWidth(0.3).strokeColor('#e2e8f0').stroke();
+        y += rowH;
       });
-      ['Trab', 'Folg', 'Dom', 'Horas'].forEach((t, i) => doc.text(t, 24 + nameW + data.days.length * dayW + i * 26, y + 5, { width: 26, align: 'center' }));
-      y += 18;
-    };
-    drawHead();
-    rows.forEach((r, idx) => {
-      if (y + rowH > doc.page.height - 50) { doc.addPage(); y = 30; drawHead(); }
-      if (idx % 2) doc.rect(24, y, W, rowH).fill('#f8fafc');
-      doc.fillColor('#0f172a').fontSize(6.5).text(`${r.employee.name}`, 28, y + (rowH - 7) / 2, { width: nameW - 6, height: rowH, ellipsis: true, lineBreak: false });
-      data.days.forEach((d, i) => {
-        const a = r.byDate.get(d);
-        const show = r.home || (a && a.kind === 'trabalho' && a.branch_id === branch.id);
-        const x = 24 + nameW + i * dayW;
-        const col = show ? cellColor(a, d) : null;
-        if (col) doc.rect(x + 0.5, y + 0.5, dayW - 1, rowH - 1).fill(`#${col}`);
-        doc.fillColor('#0f172a').text(show ? cellCode(a, data.shifts, r.employee.branch_id) : '', x, y + (rowH - 7) / 2, { width: dayW, align: 'center', lineBreak: false });
+      // pessoas trabalhando por dia
+      if (y + 16 > BOTTOM) { doc.addPage(); y = 30; }
+      doc.rect(X, y, W, 14).fill('#f1f5f9');
+      doc.fillColor('#0f3d3e').font('Helvetica-Bold').fontSize(7).text('Pessoas trabalhando', X + 4, y + 4, { width: nameW - 8, lineBreak: false });
+      days.forEach((d, i) => {
+        const n = rows.filter((r) => { const a = r.byDate.get(d); return a && a.kind === 'trabalho' && a.branch_id === branch.id; }).length;
+        doc.text(String(n), X + nameW + i * dayW, y + 4, { width: dayW, align: 'center', lineBreak: false });
       });
-      const tx = 24 + nameW + data.days.length * dayW;
-      [r.totals.work, r.totals.off, r.totals.sundays, hm(r.totals.minutes)].forEach((v, i) => doc.text(String(v), tx + i * 26, y + (rowH - 7) / 2, { width: 26, align: 'center', lineBreak: false }));
-      y += rowH;
+      doc.font('Helvetica');
+      y += 20;
+      if (y + 24 > BOTTOM) { doc.addPage(); y = 30; }
+      doc.fontSize(6.8).fillColor('#475569').text(`${LEGEND} ${note}`, X, y, { width: W });
     });
-    doc.y = y + 8;
-    doc.fontSize(7).fillColor('#475569').text('M/I/T = turno · F = folga · FF = folga de feriado · CP = folga compensatória · FÉ = férias · AF = afastamento · * = trabalhando em outra filial · + = hora extra', 24, doc.y, { width: W });
-    doc.text([...data.shifts.values()].map((s) => `${s.code}: ${s.name} ${s.start_time}–${s.end_time}`).join('   ·   '), 24, doc.y + 2, { width: W });
   });
   if (!data.branches.length) doc.text('Nenhuma filial encontrada.');
   footer(doc);
@@ -188,6 +259,7 @@ function footer(doc) {
   const range = doc.bufferedPageRange();
   for (let i = range.start; i < range.start + range.count; i++) {
     doc.switchToPage(i);
+    doc.page.margins.bottom = 0; // evita que o rodapé crie uma página em branco
     doc.fontSize(7).fillColor('#94a3b8').text(`Farmácia Brasil – Gestão de Escalas · página ${i + 1} de ${range.count}`, 24, doc.page.height - 20, { width: doc.page.width - 48, align: 'right', lineBreak: false });
   }
 }

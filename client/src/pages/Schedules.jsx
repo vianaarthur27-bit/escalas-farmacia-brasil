@@ -62,6 +62,12 @@ function GenerateModal({ year, month, branchId, onClose, onDone }) {
                 <div><div className="xs muted">Conflitos (bloqueio)</div><div className="bold" style={{ color: s.issues.bloqueio ? 'var(--red)' : 'var(--green)' }}>{s.issues.bloqueio}</div></div>
                 <div><div className="xs muted">Ajustes manuais preservados</div><div className="bold">{s.preservedManual}</div></div>
               </div>
+              {s.setup?.length > 0 && (
+                <div className="alert amber small mt-12"><AlertTriangle size={16} /><div className="grow">
+                  <b>Configuração incompleta das filiais</b>
+                  <ul className="list-plain mt-4">{s.setup.map((x, i) => <li key={i}>{x.message} <Link to={x.link} onClick={onClose}>Abrir filial</Link></li>)}</ul>
+                </div></div>
+              )}
               {s.deficits > 0 && <p className="small muted mt-12">Turnos descobertos indicam falta de pessoal disponível para os postos cadastrados. Veja sugestões em <Link to="/remanejamentos">Remanejamentos</Link> e a necessidade de contratação no <Link to="/simulador">Simulador</Link>.</p>}
             </div>
           </div>

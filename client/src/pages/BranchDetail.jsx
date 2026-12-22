@@ -52,6 +52,8 @@ function RequirementsMatrix({ branch, onSaved, readOnly }) {
   const closed = (wd) => branch.hours.find((h) => h.weekday === wd)?.closed;
   const total = (wd) => Object.entries(m).filter(([k]) => k.startsWith(`${wd}|`)).reduce((s, [, v]) => s + (Number(v) || 0), 0);
   const setV = (wd, s, f, v) => setM({ ...m, [key(wd, s, f)]: v === '' ? '' : Math.max(0, Math.min(50, Number(v))) });
+  const sundayOpen = !closed(0);
+  const copyDay = (from, to) => { const n = { ...m }; shifts.forEach((s) => fns.forEach((f) => { n[key(to, s.id, f.id)] = m[key(from, s.id, f.id)] ?? ''; })); setM(n); };
   const fillRow = (s, f) => { const v = m[key(1, s, f)] || 0; const n = { ...m }; [2, 3, 4, 5].forEach((wd) => { n[key(wd, s, f)] = v; }); setM(n); };
   const save = async () => {
     const requirements = Object.entries(m).filter(([, v]) => Number(v) > 0).map(([k, v]) => { const [weekday, shift_id, function_id] = k.split('|').map(Number); return { weekday, shift_id, function_id, min_qty: Number(v) }; });
@@ -68,8 +70,15 @@ function RequirementsMatrix({ branch, onSaved, readOnly }) {
         {!readOnly && <div className="toolbar">
           <SelectBranch className="input sm" branches={cat.branches.filter((b) => b.id !== branch.id)} value={copyFrom} onChange={setCopyFrom} />
           <button className="btn sm" disabled={!copyFrom} onClick={doCopy}><Copy size={14} />Copiar de outra loja</button>
+          {sundayOpen && <button className="btn sm" onClick={() => copyDay(6, 0)} title="Copia os valores de sábado para a coluna de domingo (salve em seguida)">Sáb→Dom</button>}
           <button className="btn primary sm" onClick={save}><Save size={14} />Salvar postos</button></div>}
       </div>
+      {sundayOpen && !total(0) && (
+        <div className="alert amber small" style={{ margin: '0 16px 12px' }}><div className="grow">
+          <b>A loja abre aos domingos, mas não há postos para domingo.</b> Sem eles, o gerador não escala ninguém no domingo. Preencha a coluna Dom
+          {!readOnly && <> ou <button className="btn sm" onClick={() => copyDay(6, 0)}>copie os postos de sábado para domingo</button></>} e clique em Salvar postos.
+        </div></div>
+      )}
       <div className="table-wrap">
         <table className="table compact matrix">
           <thead><tr><th>Turno</th><th>Função</th>{ORDER.map((wd) => <th key={wd} className="center" style={closed(wd) ? { opacity: .45 } : {}}>{WD_SHORT[wd]}{closed(wd) ? <div className="xs">fechada</div> : null}</th>)}{!readOnly && <th />}</tr></thead>
