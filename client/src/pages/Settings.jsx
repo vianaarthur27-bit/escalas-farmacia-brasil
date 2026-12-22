@@ -281,9 +281,9 @@ function Users() {
 
 /* ------------------------------------------------------------------ importação */
 const IMPORTS = [
-  { id: 'employees', tpl: 'funcionarios', title: 'Funcionários', desc: 'Cria ou atualiza pelo número de matrícula: filial, função, escala, jornada, turno, folgas fixas, restrições e situação.' },
-  { id: 'branches', tpl: 'filiais', title: 'Filiais', desc: 'Cria ou atualiza pelo código: nome, endereço, cidade, horários e abertura aos domingos/feriados.' },
-  { id: 'assignments', tpl: 'escalas', tpl2: 'escalas-grade', title: 'Escalas', desc: 'Formato lista (matrícula, data, código) ou grade (matrícula × dias do mês). Códigos: turno (M, I, T…), F, FF, CP, FE, AF, FT.', month: true },
+  { id: 'branches', tpl: 'filiais', title: '1. Filiais', desc: 'Cria ou atualiza pelo código: nome, endereço, cidade, horários e abertura aos domingos/feriados.' },
+  { id: 'employees', tpl: 'funcionarios', title: '2. Funcionários', desc: 'Cria ou atualiza pelo número de matrícula: filial, função, escala, jornada, turno, folgas fixas, restrições e situação.' },
+  { id: 'assignments', tpl: 'escalas', tpl2: 'escalas-grade', title: '3. Escalas', desc: 'Formato lista (matrícula, data, código) ou grade (matrícula × dias do mês). Códigos: turno (M, I, T…), F, FF, CP, FE, AF, FT.', month: true },
 ];
 function ImportCard({ it }) {
   const toast = useToast();
@@ -307,8 +307,8 @@ function ImportCard({ it }) {
   };
   return (
     <div className="card card-pad col gap-12">
-      <div className="row between"><h3>{it.title}</h3>
-        <div className="row gap-4"><button className="btn sm ghost" onClick={() => download(`/imports/templates/${it.tpl}`).catch(toast.error)}><Download size={13} />Modelo{it.tpl2 ? ' (lista)' : ''}</button>
+      <div className="row between wrap"><h3>{it.title}</h3>
+        <div className="row wrap gap-4"><button className="btn sm ghost" onClick={() => download(`/imports/templates/${it.tpl}`).catch(toast.error)}><Download size={13} />Modelo{it.tpl2 ? ' (lista)' : ''}</button>
           {it.tpl2 && <button className="btn sm ghost" onClick={() => download(`/imports/templates/${it.tpl2}`).catch(toast.error)}><Download size={13} />Modelo (grade)</button>}</div></div>
       <p className="small muted">{it.desc}</p>
       {it.month && (
@@ -318,8 +318,8 @@ function ImportCard({ it }) {
           <Switch checked={lock} onChange={setLock} label="Travar lançamentos importados" />
         </div>
       )}
-      <input className="input" type="file" accept=".xlsx" onChange={(e) => { setFile(e.target.files[0] || null); setRes(null); }} />
-      <div className="row">
+      <input className="input" style={{ height: 'auto', padding: 6 }} type="file" accept=".xlsx" onChange={(e) => { setFile(e.target.files[0] || null); setRes(null); }} />
+      <div className="row wrap">
         <button className="btn" disabled={!file || busy} onClick={() => send(true)}>Validar (simulação)</button>
         <button className="btn primary" disabled={!file || busy || !res?.dryRun || res.errors.length === res.total} onClick={() => send(false)}><Upload size={14} />Importar</button>
       </div>
@@ -339,7 +339,7 @@ function ImportCard({ it }) {
 function Imports() {
   const { can } = useAuth();
   if (!can('import')) return <div className="card"><Empty title="Sem permissão para importar dados" /></div>;
-  return <div className="grid g3">{IMPORTS.map((it) => <ImportCard key={it.id} it={it} />)}</div>;
+  return <div className="grid g-auto" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))' }}>{IMPORTS.map((it) => <ImportCard key={it.id} it={it} />)}</div>;
 }
 
 /* ------------------------------------------------------------------ histórico */

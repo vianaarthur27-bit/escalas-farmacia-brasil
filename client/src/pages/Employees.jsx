@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Download, Plus, Search, Share2, Users } from 'lucide-react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Download, Plus, Search, Share2, Upload, Users } from 'lucide-react';
 import { api, download, qs } from '../lib/api';
 import { useAuth, useCatalog } from '../lib/auth';
 import { STATUS, WD_SHORT } from '../lib/format';
@@ -99,6 +99,7 @@ export default function Employees() {
         <div><h1>Funcionários</h1><p>Cadastro, jornada, restrições, compartilhamento entre lojas e situação.</p></div>
         <div className="toolbar">
           <button className="btn" onClick={() => download(`/reports/funcionarios${qs({ format: 'xlsx', branch_id: flt.branch_id })}`)}><Download size={15} />Excel</button>
+          {can('import') && <Link className="btn" to="/configuracoes?tab=importacao"><Upload size={15} />Importar planilha</Link>}
           {can('employees:write') && <button className="btn primary" onClick={() => setForm(true)}><Plus size={16} />Novo funcionário</button>}
         </div>
       </div>

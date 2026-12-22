@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Building2, Plus, Search, Sun } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
+import { Building2, Plus, Search, Sun, Upload } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth, useCatalog } from '../lib/auth';
 import { Badge, Empty, ErrorBox, Field, Loading, Modal, Switch, useApi, useToast } from '../components/ui';
@@ -57,7 +57,10 @@ export default function Branches() {
     <>
       <div className="page-head">
         <div><h1>Filiais</h1><p>Cadastro das lojas, horários de funcionamento e postos de trabalho exigidos.</p></div>
-        {can('branches:write') && <button className="btn primary" onClick={() => setForm(true)}><Plus size={16} />Nova filial</button>}
+        <div className="toolbar">
+          {can('import') && <Link className="btn" to="/configuracoes?tab=importacao"><Upload size={15} />Importar planilha</Link>}
+          {can('branches:write') && <button className="btn primary" onClick={() => setForm(true)}><Plus size={16} />Nova filial</button>}
+        </div>
       </div>
       <ErrorBox error={error} onRetry={reload} />
       <div className="card">
